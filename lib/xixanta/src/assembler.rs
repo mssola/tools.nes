@@ -1681,7 +1681,21 @@ impl<'a> Assembler<'a> {
             }]);
         }
 
-        let mut res = vec![];
+        let total_capacity: usize = self
+            .mappings
+            .iter()
+            .map(|m| {
+                let seg_len: usize = m.segments.iter().map(|s| s.bundles.len()).sum();
+                let fill_len = if m.fill.is_some() {
+                    (m.size as isize - m.offset as isize).max(0) as usize
+                } else {
+                    0
+                };
+                seg_len + fill_len
+            })
+            .sum();
+
+        let mut res = Vec::with_capacity(total_capacity);
 
         for mapping in &mut self.mappings {
             for segment in mapping.segments.iter_mut() {
@@ -1706,7 +1720,7 @@ impl<'a> Assembler<'a> {
                 res.extend_from_slice(&segment.bundles);
             }
 
-            let mut diff = mapping.size as isize - mapping.offset as isize;
+            let diff = mapping.size as isize - mapping.offset as isize;
             if diff < 0 {
                 errors.push(Error{
                         line: 0,
@@ -1720,10 +1734,13 @@ impl<'a> Assembler<'a> {
                 });
             }
 
-            if let Some(fill) = mapping.fill {
-                while diff > 0 {
+            if let Some(fill) = mapping.fill
+                && diff > 0
+            {
+                let count = diff as usize;
+                res.reserve(count);
+                for _ in 0..count {
                     res.push(Bundle::fill(fill));
-                    diff -= 1;
                 }
             }
         }
@@ -3078,6 +3095,10 @@ impl<'a> Assembler<'a> {
                 mapping.fill.unwrap_or(0x00)
             }
         };
+
+        self.mappings[self.current_mapping].segments[self.current_segment]
+            .bundles
+            .reserve(iterations as usize);
 
         // And push as many fill bundles as requested with the evaluated fill
         // value.
