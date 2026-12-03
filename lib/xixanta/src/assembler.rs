@@ -1881,6 +1881,10 @@ impl<'a> Assembler<'a> {
         Ok(())
     }
 
+    // NOTE: some functions (e.g. reserve_memory()) do not make use of this
+    // function for performance reasons, as they need to allocate of big pool of
+    // bundles directly. If the implementation is changed here, make sure to
+    // review these sort-of-inlined scenarios.
     fn push_bundle(&mut self, mut bundle: Bundle, node: &PNode) -> Result<(), Error> {
         let current = &mut self.mappings[self.current_mapping];
         bundle.address = current.start as usize + current.offset;
@@ -3031,7 +3035,7 @@ impl<'a> Assembler<'a> {
     fn reserve_memory(&mut self, node: &PNode) -> Result<(), Error> {
         let args = node.args.as_ref().unwrap();
 
-        // Fetch the number or bytes to consume.
+        // Fetch the number of bytes to consume.
         let n = self.evaluate_node(&args[0])?;
         if n.size > 2 {
             return Err(Error {
@@ -3042,7 +3046,7 @@ impl<'a> Assembler<'a> {
                 message: "you are trying to reserve too much memory".to_string(),
             });
         }
-        let iterations = u16::from_le_bytes([n.bytes[0], n.bytes[1]]);
+        let iterations = u16::from_le_bytes([n.bytes[0], n.bytes[1]]) as usize;
         if iterations == 0 {
             return Err(Error {
                 global: false,
@@ -3083,15 +3087,26 @@ impl<'a> Assembler<'a> {
             }
         };
 
-        self.mappings[self.current_mapping].segments[self.current_segment]
-            .bundles
-            .reserve(iterations as usize);
+        // NOTE: below it's a sort of inlined version of push_bundles(). If you
+        // change the logic here, be sure to inspect whether push_bundles() also
+        // needs some updating.
 
-        // And push as many fill bundles as requested with the evaluated fill
-        // value.
-        for _i in 0..iterations {
-            self.push_bundle(Bundle::fill(fill), node)?;
+        let safe = self.asan_next_safe;
+        let current = &mut self.mappings[self.current_mapping];
+        let base_addr = current.start as usize + current.offset;
+        let segment = &mut current.segments[self.current_segment];
+
+        segment.bundles.reserve(iterations);
+        for i in 0..iterations {
+            let mut b = Bundle::fill(fill);
+            b.address = base_addr + i;
+            b.safe = safe;
+            segment.bundles.push(b);
         }
+
+        current.offset += iterations;
+        segment.offset += iterations;
+        self.last_address = Some(base_addr + iterations);
 
         Ok(())
     }
