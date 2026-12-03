@@ -11,7 +11,7 @@ use crate::{Error, ExpandedFrom};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::Read;
 use std::ops::Neg;
 
 /// The mode in which a literal is expressed.
@@ -2607,7 +2607,7 @@ impl<'a> Assembler<'a> {
 
         // Fetch the actual path.
         let path = &value[1..value.len() - 1].trim();
-        let file = match File::open(path) {
+        let mut file = match File::open(path) {
             Ok(f) => f,
             Err(e) => {
                 return Err(Error {
@@ -2621,15 +2621,16 @@ impl<'a> Assembler<'a> {
         };
 
         // Ensure that the included binary data is within reason.
-        match file.metadata() {
+        let byte_len = match file.metadata() {
             Ok(metadata) => {
+                let len = metadata.len();
                 // Note that we cannot assume that it's always going to be
                 // included in some specific mapping type (e.g. CHR-ROM vs
                 // CHR-RAM). Hence, let's force that nothing above 512KB can be
                 // included at face value. If this really surpasses the actual
                 // limit on where it's included, then it's going to show up at a
                 // later check.
-                if metadata.len() > 512 * 1024 {
+                if len > 512 * 1024 {
                     return Err(Error {
                         global: false,
                         line: node.value.line,
@@ -2637,7 +2638,7 @@ impl<'a> Assembler<'a> {
                         expanded_from: self.macro_context.clone(),
                         message: format!("file '{path}' is too big"),
                     });
-                } else if metadata.len() == 0 {
+                } else if len == 0 {
                     return Err(Error {
                         global: false,
                         line: node.value.line,
@@ -2646,6 +2647,7 @@ impl<'a> Assembler<'a> {
                         message: format!("trying to include an empty file ('{path}')"),
                     });
                 }
+                len as usize
             }
             Err(e) => {
                 return Err(Error {
@@ -2656,16 +2658,43 @@ impl<'a> Assembler<'a> {
                     message: format!("could not include binary data: {e}"),
                 });
             }
+        };
+
+        // Pre-allocate the buffer with the amount of bytes that we can foresee.
+
+        let mut buf = Vec::with_capacity(byte_len);
+        if let Err(e) = file.read_to_end(&mut buf) {
+            return Err(Error {
+                global: false,
+                line: node.value.line,
+                source: self.source_for(node),
+                expanded_from: self.macro_context.clone(),
+                message: format!("could not include binary data: {e}"),
+            });
         }
 
-        // And finally just push each byte from the given file as a fill bundle.
-        let reader = BufReader::new(file);
-        for byte in reader.bytes() {
-            match byte {
-                Ok(b) => self.push_bundle(Bundle::fill(b), node)?,
-                Err(_) => break,
-            }
+        // NOTE: below it's a sort of inlined version of push_bundles(). If you
+        // change the logic here, be sure to inspect whether push_bundles() also
+        // needs some updating.
+
+        let count = buf.len();
+        let safe = self.asan_next_safe;
+        let current = &mut self.mappings[self.current_mapping];
+        let base_addr = current.start as usize + current.offset;
+        let segment = &mut current.segments[self.current_segment];
+
+        segment.bundles.reserve(count);
+        for (i, b_val) in buf.into_iter().enumerate() {
+            let mut b = Bundle::fill(b_val);
+            b.address = base_addr + i;
+            b.safe = safe;
+            segment.bundles.push(b);
         }
+
+        current.offset += count;
+        segment.offset += count;
+        self.last_address = Some(base_addr + count);
+
         Ok(())
     }
 
