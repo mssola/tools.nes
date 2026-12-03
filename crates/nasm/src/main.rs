@@ -444,9 +444,9 @@ fn main() {
             if let Err(e) = output.write_all(&b.bytes[..b.size as usize]) {
                 die(format!("could not write result in '{output_name}': {e}"));
             }
-            if let Err(e) = output.flush() {
-                die(format!("could not write to '{output_name}': {e}"));
-            }
+        }
+        if let Err(e) = output.flush() {
+            die(format!("could not write to '{output_name}': {e}"));
         }
     }
 
