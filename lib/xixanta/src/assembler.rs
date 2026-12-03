@@ -1681,20 +1681,7 @@ impl<'a> Assembler<'a> {
             }]);
         }
 
-        let total_capacity: usize = self
-            .mappings
-            .iter()
-            .map(|m| {
-                let seg_len: usize = m.segments.iter().map(|s| s.bundles.len()).sum();
-                let fill_len = if m.fill.is_some() {
-                    (m.size as isize - m.offset as isize).max(0) as usize
-                } else {
-                    0
-                };
-                seg_len + fill_len
-            })
-            .sum();
-
+        let total_capacity: usize = (512 + 256) * 1024;
         let mut res = Vec::with_capacity(total_capacity);
 
         for mapping in &mut self.mappings {
