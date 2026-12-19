@@ -246,8 +246,23 @@ impl TryFrom<&[u8]> for Header {
     fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
         let kind = get_rom_kind(bytes)?;
         let ninth = bytes.get(9).unwrap_or(&0);
-        let mapper = parse_mapper(bytes.get(6), bytes.get(7), bytes.get(8));
         let has_persistent_memory = (bytes.get(6).unwrap_or(&0) & 0x2) == 0x2;
+        let chr_rom_size = if matches!(kind, Kind::Nes20) {
+            (((ninth & 0xF0) as usize) << 4) + bytes[5] as usize
+        } else {
+            bytes[5] as usize
+        };
+        let mut mapper = parse_mapper(bytes.get(6), bytes.get(7), bytes.get(8));
+
+        // If the mapper/submapper combo did not disambiguate a
+        // BNROM/NINA-001 mapping, then do it from the CHR-ROM size.
+        if matches!(mapper, Mapper::BnromCombo) {
+            if chr_rom_size >= 1 {
+                mapper = Mapper::Nina001
+            } else {
+                mapper = Mapper::BnromOnly
+            }
+        }
 
         Ok(Self {
             prg_rom_size: if matches!(kind, Kind::Nes20) {
@@ -255,11 +270,7 @@ impl TryFrom<&[u8]> for Header {
             } else {
                 bytes[4] as usize
             },
-            chr_rom_size: if matches!(kind, Kind::Nes20) {
-                (((ninth & 0xF0) as usize) << 4) + bytes[5] as usize
-            } else {
-                bytes[5] as usize
-            },
+            chr_rom_size,
             nametable_arrangement: parse_nametable(bytes.get(6), &mapper),
             has_persistent_memory,
             has_trainer: (bytes.get(6).unwrap_or(&0) & 0x4) == 0x4,
